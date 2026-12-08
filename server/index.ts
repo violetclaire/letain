@@ -3,7 +3,9 @@ import helmet from "helmet";
 import cors from "cors";
 import path from "path";
 import { registerRoutes } from "./routes";
-import { registerAgentRoutes } from "./agentRoutes";
+// Unmounted 2026-12-08 (owner decision): the agent routes still carry the
+// retired CDI score model. Code kept for a future rewrite.
+// import { registerAgentRoutes } from "./agentRoutes";
 import { registerAcpRoutes } from "./acpHandler";
 import { startCronJobs } from "./cronJobs";
 import { startScheduledEmailJob } from './scheduledEmailJob';
@@ -1106,7 +1108,7 @@ app.use((req, res, next) => {
     // Run startup migrations to ensure schema is up to date
     await ensureDatabaseSchema();
     
-    registerAgentRoutes(app);
+    // registerAgentRoutes(app); // unmounted 2026-12-08, see import note above
     registerAcpRoutes(app);
     const httpServer = await registerRoutes(app);
 

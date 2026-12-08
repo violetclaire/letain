@@ -14202,12 +14202,12 @@ Maria,Garcia,maria@email.com,March 15 2026,Beach Resort,2800,500,Amy,Chen,amy@ev
       } as any);
       
       // Lock the date on calendar (availability record)
-      await storage.createAvailability({
+      await storage.setAvailability({
         userId,
         date: inquiry.eventDate,
         isAvailable: false,
         notes: `Booked: ${inquiry.clientName}`,
-      });
+      } as any);
       
       // Audit logs (non-critical, best-effort)
       await storage.createAuditLog({
@@ -15530,7 +15530,7 @@ Maria,Garcia,maria@email.com,March 15 2026,Beach Resort,2800,500,Amy,Chen,amy@ev
       // Actually send the email to the client (use clientThreadToken for client-only access)
       try {
         const { sendThreadReplyEmail } = await import('./emailService');
-        const clientThreadLink = `https://dateinquiry.com/thread/${inquiry.clientThreadToken}`;
+        const clientThreadLink = `${process.env.PUBLIC_BASE_URL || 'https://briarwood.ai'}/thread/${inquiry.clientThreadToken}`;
         
         await sendThreadReplyEmail({
           toEmail: inquiry.clientEmail,
@@ -15588,7 +15588,7 @@ Maria,Garcia,maria@email.com,March 15 2026,Beach Resort,2800,500,Amy,Chen,amy@ev
                 weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' 
               })
             : 'Date TBD';
-          const baseUrl = process.env.PUBLIC_BASE_URL || 'https://dateinquiry.com';
+          const baseUrl = process.env.PUBLIC_BASE_URL || 'https://briarwood.ai';
           const chatLink = `${baseUrl}/thread/${inquiry.clientThreadToken}`;
           
           const { sendInfoSheetEmail } = await import('./emailService');
@@ -15708,11 +15708,14 @@ Maria,Garcia,maria@email.com,March 15 2026,Beach Resort,2800,500,Amy,Chen,amy@ev
             } else {
               console.warn(`[Inquiry Action] Info sheet NOT sent - ${result.error}`);
               // Add a warning message to the thread
-              storage.createInquiryMessage({
+              storage.createInquiryNotification({
                 inquiryId: inquiry.id,
-                senderType: 'system',
+                type: 'info_sheet',
+                channel: 'email',
+                recipientEmail: inquiry.clientEmail,
                 content: 'Note: Your info sheet was not sent because it has no content. Please add your info sheet in Settings.',
-                timestamp: new Date(),
+                status: 'failed',
+                errorMessage: 'Info sheet has no content',
               }).catch(e => console.error('[Inquiry Action] Failed to add system message:', e));
             }
           }).catch((err: any) => {
@@ -15980,7 +15983,15 @@ Maria,Garcia,maria@email.com,March 15 2026,Beach Resort,2800,500,Amy,Chen,amy@ev
       if (!inquiry) {
         return res.status(404).json({ error: "Inquiry not found" });
       }
-      
+
+      // Only the inquiry's owner (or an admin) can delete it. The thread
+      // token alone is not enough: it is shared with the client.
+      const viewerUserId = getAuthUserId(req);
+      const viewer = viewerUserId ? await storage.getUser(viewerUserId) : null;
+      if (!viewerUserId || (viewerUserId !== inquiry.vendorId && viewer?.role !== 'admin')) {
+        return res.status(403).json({ error: "Only the artist can delete this inquiry" });
+      }
+
       // Delete the inquiry
       await storage.deleteInquiry(inquiry.id);
       
@@ -16632,7 +16643,7 @@ Rules:
       // Send email notification to artist
       try {
         const { sendClientReplyNotification } = await import('./emailService');
-        const adminThreadLink = `https://dateinquiry.com/inquiry/${inquiry.threadToken}`;
+        const adminThreadLink = `${process.env.PUBLIC_BASE_URL || 'https://briarwood.ai'}/inquiry/${inquiry.threadToken}`;
         
         if (artistUser?.email) {
           await sendClientReplyNotification({
@@ -19301,7 +19312,7 @@ Rules:
         (artistProfile?.infoSheetType === 'pdf' && artistProfile?.infoSheetPdfUrl)
       );
       
-      if (hasInfoSheet) {
+      if (hasInfoSheet && !operatorDryRun) {
         try {
           // Create chat invite token for the client
           const chatToken = randomUUID();
@@ -19345,6 +19356,62 @@ Rules:
         }
       }
       
+      // Headless assistant prompt — record an actionable prompt in the operator's
+      // unified queue and deliver it over their preferred channel (SMS/email).
+      // Fire-and-forget: never block or fail the inquiry submission. Delivery is
+      // OFF by default (operator opts in via assistant preferences), so this does
+      // not change existing DateInquiry email behavior.
+      import('./assistantService').then(async (assistant) => {
+        try {
+          // Resolve the referring vendor's name for context, if this lead came
+          // through a referral.
+          let referralSourceName: string | null = null;
+          if (inquiry.referralSourceVendorId) {
+            try {
+              const refVendor = await storage.getUser(inquiry.referralSourceVendorId);
+              const refProfile = await storage.getArtistProfile(inquiry.referralSourceVendorId);
+              referralSourceName =
+                refProfile?.businessName || refVendor?.firstName || null;
+            } catch {
+              referralSourceName = null;
+            }
+          }
+
+          const built = await assistant.buildInquiryAssistantPrompt({
+            operatorId: inquiry.vendorId,
+            inquiryId: inquiry.id,
+            clientName: inquiry.clientName,
+            serviceType: inquiry.serviceType,
+            eventDate: inquiry.eventDate ? new Date(inquiry.eventDate) : null,
+            eventLocation: inquiry.eventLocation,
+            partySize: inquiry.partySize,
+            message: inquiry.message,
+            referralSourceName,
+          });
+
+          await assistant.createAssistantPromptAndDeliver({
+            operatorId: inquiry.vendorId,
+            inquiryId: inquiry.id,
+            promptType: 'new_inquiry',
+            title: built.title,
+            body: built.body,
+            recommendedActions: built.recommendedActions,
+            metadata: built.metadata,
+          });
+
+          // Record score-neutral trust events (availability_checked, fit_evaluated,
+          // and route_suggested when a network route exists). Observational only:
+          // never auto-routes, never messages the client, never moves CDI.
+          await assistant.recordAvailabilityTrustEvents({
+            operatorId: inquiry.vendorId,
+            inquiryId: inquiry.id,
+            built,
+          });
+        } catch (err) {
+          console.error('[Assistant] Failed to create new-inquiry prompt:', err);
+        }
+      });
+
       res.json({ success: true, inquiryId: inquiry.id });
     } catch (error: any) {
       console.error("[Public Inquiry] Error:", error);
@@ -19464,7 +19531,7 @@ Rules:
         (artistProfile?.infoSheetType === 'pdf' && artistProfile?.infoSheetPdfUrl)
       );
       
-      if (hasInfoSheet) {
+      if (hasInfoSheet && !operatorDryRun) {
         try {
           const chatToken = randomUUID();
           const chatExpiresAt = new Date();
@@ -19509,6 +19576,62 @@ Rules:
         return res.redirect(`${redirectUrl}?success=true`);
       }
       
+      // Headless assistant prompt — record an actionable prompt in the operator's
+      // unified queue and deliver it over their preferred channel (SMS/email).
+      // Fire-and-forget: never block or fail the inquiry submission. Delivery is
+      // OFF by default (operator opts in via assistant preferences), so this does
+      // not change existing DateInquiry email behavior.
+      import('./assistantService').then(async (assistant) => {
+        try {
+          // Resolve the referring vendor's name for context, if this lead came
+          // through a referral.
+          let referralSourceName: string | null = null;
+          if (inquiry.referralSourceVendorId) {
+            try {
+              const refVendor = await storage.getUser(inquiry.referralSourceVendorId);
+              const refProfile = await storage.getArtistProfile(inquiry.referralSourceVendorId);
+              referralSourceName =
+                refProfile?.businessName || refVendor?.firstName || null;
+            } catch {
+              referralSourceName = null;
+            }
+          }
+
+          const built = await assistant.buildInquiryAssistantPrompt({
+            operatorId: inquiry.vendorId,
+            inquiryId: inquiry.id,
+            clientName: inquiry.clientName,
+            serviceType: inquiry.serviceType,
+            eventDate: inquiry.eventDate ? new Date(inquiry.eventDate) : null,
+            eventLocation: inquiry.eventLocation,
+            partySize: inquiry.partySize,
+            message: inquiry.message,
+            referralSourceName,
+          });
+
+          await assistant.createAssistantPromptAndDeliver({
+            operatorId: inquiry.vendorId,
+            inquiryId: inquiry.id,
+            promptType: 'new_inquiry',
+            title: built.title,
+            body: built.body,
+            recommendedActions: built.recommendedActions,
+            metadata: built.metadata,
+          });
+
+          // Record score-neutral trust events (availability_checked, fit_evaluated,
+          // and route_suggested when a network route exists). Observational only:
+          // never auto-routes, never messages the client, never moves CDI.
+          await assistant.recordAvailabilityTrustEvents({
+            operatorId: inquiry.vendorId,
+            inquiryId: inquiry.id,
+            built,
+          });
+        } catch (err) {
+          console.error('[Assistant] Failed to create new-inquiry prompt:', err);
+        }
+      });
+
       res.json({ success: true, inquiryId: inquiry.id });
     } catch (error: any) {
       console.error("[External Form Inquiry] Error:", error);

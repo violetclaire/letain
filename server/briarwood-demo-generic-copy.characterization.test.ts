@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const demoCopyFiles = [
-  "client/public/briarwood.html",
+  // "client/public/briarwood.html" was pulled from the public folder on 2026-12-08 (owner decision: it carried the retired score-based copy).
   "client/src/pages/About.tsx",
   "client/src/pages/AgentBrief.tsx",
   "client/src/pages/BriarwoodDemo.tsx",

@@ -108,7 +108,9 @@ import PublicQuote from "@/pages/PublicQuote";
 import Revenue from "@/pages/Revenue";
 import ToileInbound from "@/pages/ToileInbound";
 import ToileOnboarding from "@/pages/ToileOnboarding";
-import BriarwoodDemo from "@/pages/BriarwoodDemo";
+// Unmounted 2026-12-08 (owner decision): static mock carrying the retired
+// score-based pitch. Component kept for a future rewrite.
+// import BriarwoodDemo from "@/pages/BriarwoodDemo";
 import AgentBrief from "@/pages/AgentBrief";
 import HandoffOutcome from "@/pages/HandoffOutcome";
 
@@ -215,7 +217,7 @@ function Router() {
       <Route path="/toile/inbound" component={ToileInbound} />
 
       {/* Briarwood Demo */}
-      <Route path="/demo/briarwood" component={BriarwoodDemo} />
+      {/* <Route path="/demo/briarwood" component={BriarwoodDemo} /> unmounted 2026-12-08 */}
       <Route path="/cdi-brief" component={AgentBrief} />
       
       {/* Demo Mode Routes */}
